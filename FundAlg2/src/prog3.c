@@ -87,8 +87,11 @@ static Status find_occurrences(const char *text, size_t text_len, const char *pa
 
     int shift[256];
     for (int i = 0; i < 256; i++) shift[i] = (int)pat_len;
+
     for (size_t i = 0; i < pat_len - 1; i++) {
-        shift[(unsigned char)pat[i]] = (int)(pat_len - 1 - i);
+        int s = (int)(pat_len - i - 1);
+        if (s < 1) s = 1;
+        shift[(unsigned char)pat[i]] = s;
     }
 
     size_t i = 0;
@@ -121,9 +124,9 @@ static Status find_occurrences(const char *text, size_t text_len, const char *pa
             matches[count].col_num = i - line_start_pos + 1;
             count++;
 
-            i += shift[(unsigned char)text[i + pat_len - 1]];
+            i += 1;
         } else {
-            i += shift[(unsigned char)text[i + pat_len - 1]];
+            i += shift[(unsigned char)text[i + j]];
         }
     }
 
@@ -135,6 +138,9 @@ static Status find_occurrences(const char *text, size_t text_len, const char *pa
 static Status search_in_file(const char *path, const char *substr, size_t substr_len, Match **out_matches, size_t *out_count) {
     if (!path || !substr || !out_matches || !out_count) return ERR_NULL;
     if (substr_len == 0) return ERR_EMPTY_SUBSTR;
+
+    *out_matches = NULL;
+    *out_count = 0;
 
     char *buf = NULL;
     size_t len = 0;
@@ -166,7 +172,7 @@ Status search_in_files(const char *substr, int nfiles, size_t *out_total, size_t
         
         Status file_st = search_in_file(path, substr, substr_len, &out_matches[i], &out_counts[i]);
         if (file_st != OK) {
-            for (int j = 0; j < i; j++) free(out_matches[j]);
+            for (int j = 0; j <= i; j++) free(out_matches[j]); 
             va_end(ap);
             return file_st;
         }
@@ -183,8 +189,8 @@ int main(void) {
         const char *paths[] = {"f1.txt", "f2.txt"};
         int nfiles = 2;
         
-        Match **matches = (Match **)malloc(nfiles * sizeof(Match *));
-        size_t *counts = (size_t *)malloc(nfiles * sizeof(size_t));
+        Match **matches = (Match **)calloc(nfiles, sizeof(Match *));
+        size_t *counts = (size_t *)calloc(nfiles, sizeof(size_t));
         size_t total = 0;
 
         if (!matches || !counts) {
@@ -192,7 +198,7 @@ int main(void) {
             return 1;
         }
 
-        Status st = search_in_files("hello", nfiles, &total, counts, matches, paths[0], paths[1]);
+        Status st = search_in_files("test", nfiles, &total, counts, matches, paths[0], paths[1]);
         
         if (st != OK) {
             printf("Error: %s\n", status_msg(st));
