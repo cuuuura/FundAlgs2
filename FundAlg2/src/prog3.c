@@ -2,131 +2,115 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <stdint.h>
 
 typedef enum {
     OK = 0,
     ERR_ARGS,
     ERR_NULL,
+    ERR_EMPTY_SUBSTR,
     ERR_MEMORY,
     ERR_OPEN,
     ERR_READ,
-    ERR_EMPTY_SUBSTR
+    ERR_WRITE
 } Status;
 
 static const char *status_msg(Status s) {
     switch (s) {
-    case OK: return "ok";
-    case ERR_ARGS: return "invalid arguments";
-    case ERR_NULL: return "null pointer";
-    case ERR_MEMORY: return "memory allocation failed";
-    case ERR_OPEN: return "cannot open file";
-    case ERR_READ: return "file read error";
-    case ERR_EMPTY_SUBSTR: return "empty substring";
-    default: return "unknown error";
+        case OK:               return "success";
+        case ERR_ARGS:         return "invalid arguments";
+        case ERR_NULL:         return "null pointer or empty path";
+        case ERR_EMPTY_SUBSTR: return "empty substring";
+        case ERR_MEMORY:       return "memory allocation failed";
+        case ERR_OPEN:         return "cannot open file";
+        case ERR_READ:         return "file read error";
+        case ERR_WRITE:        return "file write error";
+        default:               return "unknown error";
     }
 }
 
 typedef struct {
-    size_t line_num;
-    size_t col_num;
+    size_t line;
+    size_t col;
 } Match;
 
 static Status load_file(const char *path, char **out_buf, size_t *out_len) {
-    if (!path || !out_buf || !out_len) return ERR_NULL;
-    
-    FILE *f = fopen(path, "rb");
-    if (!f) return ERR_OPEN;
+    if (path == NULL || out_buf == NULL || out_len == NULL) return ERR_NULL;
+    *out_buf = NULL;
+    *out_len = 0;
 
-    size_t cap = 4096, len = 0;
-    char *buf = (char *)malloc(cap * sizeof(char));
-    if (!buf) { fclose(f); return ERR_MEMORY; }
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return ERR_OPEN;
+
+    size_t cap = 1024, len = 0;
+    char *buf = malloc(cap);
+    if (buf == NULL) { fclose(f); return ERR_MEMORY; }
 
     int c;
     while ((c = fgetc(f)) != EOF) {
         if (len + 1 >= cap) {
-            cap *= 2;
-            char *tmp = (char *)realloc(buf, cap * sizeof(char));
-            if (!tmp) { 
-                free(buf); 
-                fclose(f); 
-                return ERR_MEMORY; 
-            }
+            if (cap > SIZE_MAX / 2) { free(buf); fclose(f); return ERR_MEMORY; }
+            char *tmp = realloc(buf, cap * 2);
+            if (tmp == NULL) { free(buf); fclose(f); return ERR_MEMORY; }
             buf = tmp;
+            cap *= 2;
         }
         buf[len++] = (char)c;
     }
+    if (ferror(f)) { free(buf); fclose(f); return ERR_READ; }
+    if (fclose(f) != 0) { free(buf); return ERR_READ; }
 
-    if (ferror(f)) {
-        free(buf);
-        fclose(f);
-        return ERR_READ;
-    }
-    
-    fclose(f);
-    buf[len] = '\0'; 
-
+    buf[len] = '\0';
     *out_buf = buf;
     *out_len = len;
     return OK;
 }
 
 static Status find_occurrences(const char *text, size_t text_len, const char *pat, size_t pat_len, Match **out_matches, size_t *out_count) {
-    if (pat_len == 0 || text_len < pat_len) {
-        *out_matches = NULL;
-        *out_count = 0;
-        return OK;
-    }
+    if (text == NULL || pat == NULL || out_matches == NULL || out_count == NULL) return ERR_NULL;
+    *out_matches = NULL;
+    *out_count = 0;
+    if (pat_len == 0) return ERR_EMPTY_SUBSTR;
+    if (text_len < pat_len) return OK;
 
-    size_t cap = 16;
-    size_t count = 0;
-    Match *matches = (Match *)malloc(cap * sizeof(Match));
-    if (!matches) return ERR_MEMORY;
+    size_t last[256];
+    for (int i = 0; i < 256; i++) last[i] = pat_len;
+    for (size_t i = 0; i < pat_len; i++) last[(unsigned char)pat[i]] = i;
 
-    size_t current_line = 1;
-    size_t line_start_pos = 0;
+    size_t cap = 8, count = 0;
+    Match *matches = malloc(cap * sizeof *matches);
+    if (matches == NULL) return ERR_MEMORY;
 
-    int shift[256];
-    for (int i = 0; i < 256; i++) shift[i] = (int)pat_len;
-
-    for (size_t i = 0; i < pat_len - 1; i++) {
-        int s = (int)(pat_len - i - 1);
-        if (s < 1) s = 1;
-        shift[(unsigned char)pat[i]] = s;
-    }
-
+    size_t line = 1, line_start = 0, scanned = 0;
     size_t i = 0;
     while (i <= text_len - pat_len) {
-        long long j = (long long)pat_len - 1;
+        size_t j = pat_len;
+        while (j > 0 && text[i + j - 1] == pat[j - 1]) j--;
 
-        while (j >= 0 && text[i + j] == pat[j]) {
-            j--;
-        }
-
-        if (j < 0) {
+        if (j == 0) {
             if (count == cap) {
-                cap *= 2;
-                Match *tmp = (Match *)realloc(matches, cap * sizeof(Match));
-                if (!tmp) { free(matches); return ERR_MEMORY; }
+                if (cap > SIZE_MAX / sizeof *matches / 2) { free(matches); return ERR_MEMORY; }
+                Match *tmp = realloc(matches, cap * 2 * sizeof *matches);
+                if (tmp == NULL) { free(matches); return ERR_MEMORY; }
                 matches = tmp;
+                cap *= 2;
             }
-
-            size_t current_pos = line_start_pos;
-            size_t l = current_line;
-            while (current_pos < i) {
-                if (text[current_pos] == '\n') {
-                    l++;
-                    line_start_pos = current_pos + 1;
-                }
-                current_pos++;
+            while (scanned < i) {
+                if (text[scanned] == '\n') { line++; line_start = scanned + 1; }
+                scanned++;
             }
-            current_line = l;
-            matches[count].line_num = l;
-            matches[count].col_num = i - line_start_pos + 1;
+            matches[count].line = line;
+            matches[count].col = i - line_start + 1;
             count++;
-
             i += 1;
         } else {
-            i += shift[(unsigned char)text[i + j]];
+            size_t p = j - 1;
+            size_t k = last[(unsigned char)text[i + p]];
+            size_t shift;
+            if (k == pat_len) shift = p + 1;
+            else if (k < p) shift = p - k;
+            else shift = 1;
+            i += shift;
         }
     }
 
@@ -135,10 +119,9 @@ static Status find_occurrences(const char *text, size_t text_len, const char *pa
     return OK;
 }
 
-static Status search_in_file(const char *path, const char *substr, size_t substr_len, Match **out_matches, size_t *out_count) {
-    if (!path || !substr || !out_matches || !out_count) return ERR_NULL;
-    if (substr_len == 0) return ERR_EMPTY_SUBSTR;
-
+static Status search_in_file(const char *path, const char *substr, size_t substr_len,
+                             Match **out_matches, size_t *out_count) {
+    if (path == NULL || substr == NULL || out_matches == NULL || out_count == NULL) return ERR_NULL;
     *out_matches = NULL;
     *out_count = 0;
 
@@ -152,69 +135,67 @@ static Status search_in_file(const char *path, const char *substr, size_t substr
     return st;
 }
 
-Status search_in_files(const char *substr, int nfiles, size_t *out_total, size_t *out_counts, Match **out_matches, ...) {
-    if (!substr || !out_total || !out_counts || !out_matches) return ERR_NULL;
+Status search_in_files(const char *substr, int nfiles, size_t *out_total,
+                       size_t *out_counts, Match **out_matches, ...) {
+    if (substr == NULL || out_total == NULL || out_counts == NULL || out_matches == NULL) return ERR_NULL;
     if (nfiles < 0) return ERR_ARGS;
     if (substr[0] == '\0') return ERR_EMPTY_SUBSTR;
 
     size_t substr_len = strlen(substr);
-    size_t total = 0;
+    *out_total = 0;
+    for (int i = 0; i < nfiles; i++) { out_matches[i] = NULL; out_counts[i] = 0; }
 
     va_list ap;
     va_start(ap, out_matches);
+    Status st = OK;
+    size_t total = 0;
     for (int i = 0; i < nfiles; i++) {
         const char *path = va_arg(ap, const char *);
-        if (!path) {
-            for (int j = 0; j < i; j++) free(out_matches[j]);
-            va_end(ap);
-            return ERR_NULL;
-        }
-        
-        Status file_st = search_in_file(path, substr, substr_len, &out_matches[i], &out_counts[i]);
-        if (file_st != OK) {
-            for (int j = 0; j <= i; j++) free(out_matches[j]); 
-            va_end(ap);
-            return file_st;
-        }
+        if (path == NULL || path[0] == '\0') { st = ERR_NULL; break; }
+        st = search_in_file(path, substr, substr_len, &out_matches[i], &out_counts[i]);
+        if (st != OK) break;
         total += out_counts[i];
     }
     va_end(ap);
 
+    if (st != OK) {
+        for (int i = 0; i < nfiles; i++) {
+            free(out_matches[i]);
+            out_matches[i] = NULL;
+            out_counts[i] = 0;
+        }
+        return st;
+    }
     *out_total = total;
     return OK;
 }
 
-int main(void) {
-    {
-        const char *paths[] = {"f1.txt", "f2.txt"};
-        int nfiles = 2;
-        
-        Match **matches = (Match **)calloc(nfiles, sizeof(Match *));
-        size_t *counts = (size_t *)calloc(nfiles, sizeof(size_t));
-        size_t total = 0;
-
-        if (!matches || !counts) {
-            free(matches); free(counts);
-            return 1;
-        }
-
-        Status st = search_in_files("test", nfiles, &total, counts, matches, paths[0], paths[1]);
-        
-        if (st != OK) {
-            printf("Error: %s\n", status_msg(st));
-        } else {
-            printf("Total occurrences: %zu\n", total);
-            for (int i = 0; i < nfiles; i++) {
-                printf("  %s: %zu matches\n", paths[i], counts[i]);
-                for (size_t j = 0; j < counts[i]; j++) {
-                    printf("    Line %zu, Sym %zu\n", matches[i][j].line_num, matches[i][j].col_num);
-                }
-                free(matches[i]);
-            }
-        }
-        
-        free(matches);
-        free(counts);
+int main(int argc, char *argv[]) {
+    if (argc != 1) {
+        fprintf(stderr, "Usage: %s\n", argv[0]);
+        return ERR_ARGS;
     }
-    return 0;
+
+    const char *substr = "aa";
+    const char *paths[3] = {"f1.txt", "f2.txt", "f3.txt"};
+
+    Match *matches[3] = {NULL, NULL, NULL};
+    size_t counts[3] = {0, 0, 0};
+    size_t total = 0;
+
+    Status st = search_in_files(substr, 3, &total, counts, matches, paths[0], paths[1], paths[2]);
+    if (st != OK) {
+        fprintf(stderr, "Error: %s\n", status_msg(st));
+    } else {
+        printf("Total occurrences: %zu\n", total);
+        for (int i = 0; i < 3; i++) {
+            printf("\t%s: %zu\n", paths[i], counts[i]);
+            for (size_t j = 0; j < counts[i]; j++)
+                printf("\t\tline %zu, symbol %zu\n", matches[i][j].line, matches[i][j].col);
+        }
+    }
+
+    for (int i = 0; i < 3; i++) free(matches[i]);
+    if (st == OK && fflush(stdout) != 0) st = ERR_WRITE;
+    return st;
 }
